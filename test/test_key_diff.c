@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 /* Host-side tests for key_diff.c using ZMK's real report descriptors. */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <zmk_ble_mouse_host/key_diff.h>
 #include "zmk_desc.h"
+#include "ist_pro_desc.h"
 
 static int failures = 0;
 
@@ -133,8 +135,98 @@ static void test_nkro_full(void)
 	EXPECT("-C:221 ", "release-all consumer");
 }
 
+/* ELECOM IST PRO: key array and bitmap in one report, 28 bytes + report id. */
+static void test_ist_pro(void)
+{
+	KeyLayout kb;
+	ConsumerLayout cc;
+	MouseLayout m;
+	HeldSet h = {{0}, 0}, ch = {{0}, 0};
+	unsigned char none[29] = {1};
+	unsigned char arr[29] = {1, 0x08, 0, 0x2B};  /* GUI + Tab in the array */
+	unsigned char bmp[29] = {1, 0x08};           /* GUI + Tab in the bitmap */
+	unsigned char both[29] = {1, 0x08, 0, 0x2B};
+	unsigned char mods[29] = {1, 0x08};
+	unsigned char roll[29] = {1, 0x08, 0, 1, 1, 1, 1, 1, 1};
+	unsigned char errbits[29] = {1};
+	unsigned char vol[] = {6, 0xE9, 0x00}, vol0[] = {6, 0, 0};
+	unsigned short n;
+
+	printf("test_ist_pro\n");
+	log_buf[0] = 0;
+	hid_parse_mouse(ist_pro_desc, sizeof(ist_pro_desc), &m);
+	CHECK(m.mouseReportId == 2 && m.x.bitOffset == 16 && m.hwheel.bitOffset == 56, "mouse layout");
+	hid_parse_keys(ist_pro_desc, sizeof(ist_pro_desc), &kb, &cc);
+	CHECK(kb.valid && kb.reportId == 1 && kb.hasMods && kb.modOffset == 8, "modifiers");
+	CHECK(!kb.isBitmap && kb.keysOffset == 24 && kb.keysCount == 6, "key array");
+	CHECK(kb.extraOffset == 80 && kb.extraCount == 152 && kb.extraBase == 0, "key bitmap");
+	CHECK(cc.valid && cc.reportId == 6 && cc.offset == 8 && cc.size == 16 && cc.count == 1,
+	      "consumer");
+
+	bmp[10 + 0x2B / 8] = both[10 + 0x2B / 8] = 1u << (0x2B % 8);
+	errbits[10] = 0x0F;
+
+	kd_keyboard(&h, &kb, arr, sizeof(arr), rec, 0);
+	EXPECT("+7:E3 +7:2B ", "array: GUI then Tab");
+	kd_keyboard(&h, &kb, both, sizeof(both), rec, 0);
+	EXPECT("", "same key in array and bitmap -> once");
+	kd_keyboard(&h, &kb, bmp, sizeof(bmp), rec, 0);
+	EXPECT("", "moves to the bitmap -> still held");
+	kd_keyboard(&h, &kb, roll, sizeof(roll), rec, 0);
+	EXPECT("", "ErrorRollOver keeps the state");
+	kd_keyboard(&h, &kb, mods, sizeof(mods), rec, 0);
+	EXPECT("-7:2B ", "Tab released, GUI held");
+	kd_keyboard(&h, &kb, none, sizeof(none), rec, 0);
+	EXPECT("-7:E3 ", "GUI released");
+	kd_keyboard(&h, &kb, bmp, 1 + 20, rec, 0);
+	EXPECT("+7:E3 +7:2B ", "report cut at 20 bytes (ATT MTU 23) still decodes");
+	kd_keyboard(&h, &kb, none, 1 + 20, rec, 0);
+	EXPECT("-7:2B -7:E3 ", "release in a cut report: key then GUI");
+	kd_keyboard(&h, &kb, errbits, sizeof(errbits), rec, 0);
+	EXPECT("", "bitmap usages 0-3 are not keys");
+	kd_consumer(&ch, &cc, vol, sizeof(vol), rec, 0);
+	EXPECT("+C:E9 ", "volume up");
+	kd_consumer(&ch, &cc, vol0, sizeof(vol0), rec, 0);
+	EXPECT("-C:E9 ", "volume up released");
+
+	/* a descriptor cut anywhere must not read out of bounds (run with ASan) */
+	for (n = 0; n <= sizeof(ist_pro_desc); n++) {
+		unsigned char *cut = malloc(n ? n : 1);
+		memcpy(cut, ist_pro_desc, n);
+		hid_parse_keys(cut, n, &kb, &cc);
+		kd_keyboard(&h, &kb, bmp, sizeof(bmp), rec, 0);
+		kd_release_all(&h, KD_PAGE_KEYBOARD, rec, 0);
+		log_buf[0] = 0;
+		free(cut);
+	}
+}
+
+/* The same pair of fields in the other order. */
+static void test_bitmap_then_array(void)
+{
+	static const unsigned char d[] = {
+		0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x05, 0x07,
+		0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02,
+		0x19, 0x00, 0x29, 0x0F, 0x95, 0x10, 0x81, 0x02,
+		0x19, 0x00, 0x29, 0xFF, 0x25, 0xFF, 0x75, 0x08, 0x95, 0x02, 0x81, 0x00, 0xC0};
+	KeyLayout kb;
+	ConsumerLayout cc;
+	HeldSet h = {{0}, 0};
+	unsigned char r[] = {0x01, 0x10, 0x00, 0x2B, 0x00};
+
+	printf("test_bitmap_then_array\n");
+	log_buf[0] = 0;
+	hid_parse_keys(d, sizeof(d), &kb, &cc);
+	CHECK(!kb.isBitmap && kb.keysOffset == 24 && kb.keysCount == 2 && kb.extraOffset == 8 &&
+	      kb.extraCount == 16, "array in keys, bitmap in extra");
+	kd_keyboard(&h, &kb, r, sizeof(r), rec, 0);
+	EXPECT("+7:E0 +7:2B +7:4 ", "both fields decoded");
+}
+
 int main(void)
 {
+	test_ist_pro();
+	test_bitmap_then_array();
 	test_6kro();
 	test_consumer_6kro_build();
 	test_nkro_full();

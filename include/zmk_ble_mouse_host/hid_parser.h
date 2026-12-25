@@ -62,6 +62,12 @@ typedef struct
 	unsigned short keysOffset;
 	unsigned short keysCount; /* array: 8-bit slots; bitmap: number of bits */
 	unsigned short usageBase; /* bitmap: usage of the first bit */
+	/* Some devices (ELECOM IST PRO) declare a key array AND a bitmap in the same
+	 * report. The array is then described above and the bitmap here (extraCount is 0
+	 * when there is none); a key may show up in either or both. */
+	unsigned short extraOffset;
+	unsigned short extraCount;
+	unsigned short extraBase;
 } KeyLayout;
 
 /* Consumer input report (usage page 0x0C): an array of 8- or 16-bit usages. */

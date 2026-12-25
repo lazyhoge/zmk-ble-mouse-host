@@ -50,6 +50,21 @@ static void diff(HeldSet *held, const HeldSet *cur, unsigned short page, kd_emit
 		held->usage[n] = cur->usage[n];
 }
 
+/* Keys held in a bitmap; bits beyond the received length count as released. */
+static void add_bitmap(HeldSet *s, const unsigned char *report, unsigned short lenbits,
+		       unsigned short offset, unsigned short count, unsigned short base)
+{
+	unsigned short i;
+	for (i = 0; i < count; i++) {
+		unsigned short b = (unsigned short)(offset + i);
+		unsigned short u = (unsigned short)(base + i);
+		if (b >= lenbits)
+			break;
+		if (u > 0x03 && ((report[b >> 3] >> (b & 7)) & 1)) /* 0x01-0x03: error codes */
+			add(s, u);
+	}
+}
+
 void kd_keyboard(HeldSet *held, const KeyLayout *l, const unsigned char *report,
 		 unsigned short len, kd_emit_fn emit, void *ctx)
 {
@@ -67,13 +82,7 @@ void kd_keyboard(HeldSet *held, const KeyLayout *l, const unsigned char *report,
 				add(&cur, (unsigned short)(0xE0 + i));
 	}
 	if (l->isBitmap) {
-		for (i = 0; i < l->keysCount; i++) {
-			unsigned short b = (unsigned short)(l->keysOffset + i);
-			if (b >= lenbits)
-				break;
-			if ((report[b >> 3] >> (b & 7)) & 1)
-				add(&cur, (unsigned short)(l->usageBase + i));
-		}
+		add_bitmap(&cur, report, lenbits, l->keysOffset, l->keysCount, l->usageBase);
 	} else {
 		for (i = 0; i < l->keysCount; i++) {
 			unsigned short b = (unsigned short)(l->keysOffset + i * 8);
@@ -87,6 +96,7 @@ void kd_keyboard(HeldSet *held, const KeyLayout *l, const unsigned char *report,
 				add(&cur, u);
 		}
 	}
+	add_bitmap(&cur, report, lenbits, l->extraOffset, l->extraCount, l->extraBase);
 	diff(held, &cur, KD_PAGE_KEYBOARD, emit, ctx);
 }
 

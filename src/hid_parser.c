@@ -144,7 +144,21 @@ static void parse_descriptor(const unsigned char *desc, unsigned short len, Mous
 					kb->usageBase = (unsigned short)usageMin;
 					kbClaimed = 1;
 					kbId = reportId;
-				} else if (!kb->valid && !isVar && reportSize == 8 && reportCount) {
+				} else if (kb->valid && !kb->isBitmap && !kb->extraCount && isVar &&
+					   reportSize == 1 && reportCount > 8 && hasUsageMin) {
+					/* bitmap after a key array */
+					kb->extraOffset = bitOffset;
+					kb->extraCount = (unsigned short)reportCount;
+					kb->extraBase = (unsigned short)usageMin;
+				} else if ((!kb->valid || (kb->isBitmap && !kb->extraCount)) && !isVar &&
+					   reportSize == 8 && reportCount) {
+					if (kb->valid) { /* key array after a bitmap */
+						kb->extraOffset = kb->keysOffset;
+						kb->extraCount = kb->keysCount;
+						kb->extraBase = kb->usageBase;
+						kb->isBitmap = 0;
+						kb->usageBase = 0;
+					}
 					kb->valid = 1;
 					kb->keysOffset = bitOffset;
 					kb->keysCount = (unsigned short)reportCount;
