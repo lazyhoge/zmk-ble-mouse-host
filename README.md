@@ -192,8 +192,9 @@ wheels can be bound to keys or media keys. Two additions cover that:
 - **Keyboard and consumer reports** (`CONFIG_ZMK_BLE_MOUSE_HOST_FORWARD_KEYS`, on
   by default). The report map is parsed for a keyboard report (modifiers plus a
   6KRO key array or an NKRO bitmap) and a consumer report (array of 8- or 16-bit
-  usages). Each input report characteristic is routed by its Report ID (Report
-  Reference descriptor) and every press and release is raised as a
+  usages). Each input report characteristic is routed by its Report ID, found from the
+  report's length (or from the Report Reference descriptor when two reports have the
+  same length), and every press and release is raised as a
   `zmk_keycode_state_changed` event (keyboard page `0x07`, modifiers as
   `0xE0`-`0xE7`, consumer page `0x0C`) from the system workqueue. They take the
   keyboard's normal HID path, so they combine with its own keys and modifiers.

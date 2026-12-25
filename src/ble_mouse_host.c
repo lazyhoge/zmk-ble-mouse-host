@@ -197,6 +197,7 @@ static void release_all_buttons(void) {
  * release_keys_work), which is also where the events are raised. */
 static KeyLayout kb_layout;
 static ConsumerLayout cc_layout;
+static HidReportLens report_lens;
 static HeldSet kb_held, cc_held;
 
 static void emit_key(void *ctx, unsigned short page, unsigned short usage, unsigned char pressed) {
@@ -364,13 +365,21 @@ K_WORK_DEFINE(rep_work, rep_work_cb);
 /* ---- GATT notify ------------------------------------------------------- */
 
 /* Which decoder a notification on this handle goes to. Keyboard / consumer reports
- * are told apart from the mouse by Report ID (Report Reference descriptor); anything
- * else keeps the mouse path, which gates on report length. */
-static uint8_t report_kind(uint16_t handle) {
+ * are told apart from the mouse by Report ID, found from the report's length or, when
+ * two reports have the same length, the Report Reference descriptor; anything else
+ * keeps the mouse path, which gates on report length. */
+static uint8_t report_kind(uint16_t handle, uint16_t length) {
 #if IS_ENABLED(CONFIG_ZMK_BLE_MOUSE_HOST_FORWARD_KEYS)
     for (int i = 0; i < n_reports; i++) {
         if (report_handles[i] != handle) {
             continue;
+        }
+        if (!report_ids[i]) {
+            int by_len = hid_report_id_by_len(&report_lens, length);
+            if (by_len > 0) {
+                report_ids[i] = by_len; /* fixed per characteristic: look it up once */
+                LOG_INF("report char h%u: report id %d (by length %u)", handle, by_len, length);
+            }
         }
         uint8_t id = report_ids[i];
         /* Without report ids in the descriptor (id 0) only trust it when there is no mouse. */
@@ -385,6 +394,7 @@ static uint8_t report_kind(uint16_t handle) {
     }
 #else
     ARG_UNUSED(handle);
+    ARG_UNUSED(length);
 #endif
     return REP_MOUSE;
 }
@@ -400,7 +410,7 @@ static uint8_t notify_cb(struct bt_conn *conn, struct bt_gatt_subscribe_params *
     struct raw_rep r = {
         .handle = params->value_handle,
         .is_boot = (params->value_handle == boot_mouse_handle),
-        .kind = report_kind(params->value_handle),
+        .kind = report_kind(params->value_handle, length),
         .len = MIN(length, sizeof(r.buf)),
     };
     memcpy(r.buf, data, r.len);
@@ -421,6 +431,10 @@ static uint8_t notify_cb(struct bt_conn *conn, struct bt_gatt_subscribe_params *
 /* ---- GATT discovery ---------------------------------------------------- */
 
 static void do_subscribes(struct bt_conn *conn);
+#if IS_ENABLED(CONFIG_ZMK_BLE_MOUSE_HOST_FORWARD_KEYS)
+static int ref_idx;
+static void read_next_ref(struct bt_conn *conn);
+#endif
 
 static uint8_t read_map_cb(struct bt_conn *conn, uint8_t err,
                            struct bt_gatt_read_params *params, const void *data,
@@ -437,6 +451,7 @@ static uint8_t read_map_cb(struct bt_conn *conn, uint8_t err,
     layout_valid = layout.x.valid;
 #if IS_ENABLED(CONFIG_ZMK_BLE_MOUSE_HOST_FORWARD_KEYS)
     hid_parse_keys(report_map, report_map_len, &kb_layout, &cc_layout);
+    hid_parse_report_lens(report_map, report_map_len, &report_lens);
     LOG_INF("keys: keyboard=%s (rid %d, %s, mods=%s) consumer=%s (rid %d, %ux%u-bit)",
             kb_layout.valid ? "y" : "n", kb_layout.reportId, kb_layout.isBitmap ? "bitmap" : "array",
             kb_layout.hasMods ? "y" : "n", cc_layout.valid ? "y" : "n", cc_layout.reportId,
@@ -454,6 +469,13 @@ static uint8_t read_map_cb(struct bt_conn *conn, uint8_t err,
 
     /* Subscribe only AFTER the map is read & parsed, so reports are decoded with
      * the correct layout from the very first notification. */
+#if IS_ENABLED(CONFIG_ZMK_BLE_MOUSE_HOST_FORWARD_KEYS)
+    if ((kb_layout.valid || cc_layout.valid) && !hid_report_lens_unique(&report_lens)) {
+        ref_idx = 0;
+        read_next_ref(conn); /* subscribes at the end of the chain */
+        return BT_GATT_ITER_STOP;
+    }
+#endif
     do_subscribes(conn);
     return BT_GATT_ITER_STOP;
 }
@@ -495,13 +517,9 @@ static void do_subscribes(struct bt_conn *conn) {
 
 #if IS_ENABLED(CONFIG_ZMK_BLE_MOUSE_HOST_FORWARD_KEYS)
 /* Read each notifying report characteristic's Report Reference descriptor
- * [report id, type], one at a time, then go on to subscribe_phase(). */
+ * [report id, type], one at a time, then subscribe. Only needed when report lengths do
+ * not tell the reports apart. */
 static struct bt_gatt_read_params ref_read;
-static int ref_idx;
-
-static void subscribe_phase(struct bt_conn *conn);
-
-static void read_next_ref(struct bt_conn *conn);
 
 static uint8_t ref_read_cb(struct bt_conn *conn, uint8_t err, struct bt_gatt_read_params *params,
                            const void *data, uint16_t length) {
@@ -526,7 +544,7 @@ static void read_next_ref(struct bt_conn *conn) {
             return; /* ref_read_cb continues the chain */
         }
     }
-    subscribe_phase(conn);
+    do_subscribes(conn);
 }
 #endif
 
@@ -562,12 +580,7 @@ static uint8_t disc_chrc_cb(struct bt_conn *conn, const struct bt_gatt_attr *att
     if (!attr) {
         LOG_INF("HID characteristics: %d report(s), boot=%s, proto=%s, map=%s", n_reports,
                 boot_mouse_handle ? "y" : "n", proto_handle ? "y" : "n", map_handle ? "y" : "n");
-#if IS_ENABLED(CONFIG_ZMK_BLE_MOUSE_HOST_FORWARD_KEYS)
-        ref_idx = 0;
-        read_next_ref(conn);
-#else
         subscribe_phase(conn);
-#endif
         return BT_GATT_ITER_STOP;
     }
 

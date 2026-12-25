@@ -201,6 +201,53 @@ static void test_ist_pro(void)
 	}
 }
 
+/* Telling reports apart by notification length. */
+static void test_report_lens(void)
+{
+	/* two 2-byte reports (ids 1, 2) and a 1-byte one (id 3) */
+	static const unsigned char same[] = {0x75, 0x08, 0x95, 0x02, 0x85, 0x01, 0x81, 0x02,
+					     0x85, 0x02, 0x81, 0x02, 0x95, 0x01, 0x85, 0x03,
+					     0x81, 0x02};
+	unsigned char many[HID_MAX_INPUT_REPORTS * 4 + 8] = {0x75, 0x08, 0x95, 0x01};
+	HidReportLens l;
+	unsigned short n;
+
+	printf("test_report_lens\n");
+	hid_parse_report_lens(ist_pro_desc, sizeof(ist_pro_desc), &l);
+	CHECK(l.n == 5 && hid_report_lens_unique(&l), "IST PRO: 5 reports, all lengths differ");
+	CHECK(hid_report_id_by_len(&l, 28) == 1, "28 bytes = keyboard");
+	CHECK(hid_report_id_by_len(&l, 20) == 1, "20 bytes = keyboard cut by the MTU");
+	CHECK(hid_report_id_by_len(&l, 7) == 2, "7 bytes = mouse");
+	CHECK(hid_report_id_by_len(&l, 5) == 4, "5 bytes = system control");
+	CHECK(hid_report_id_by_len(&l, 2) == 6, "2 bytes = consumer");
+	CHECK(hid_report_id_by_len(&l, 16) == 9, "16 bytes = vendor");
+	CHECK(hid_report_id_by_len(&l, 0) == -1 && hid_report_id_by_len(&l, 3) == -1 &&
+	      hid_report_id_by_len(&l, 19) == -1 && hid_report_id_by_len(&l, 29) == -1,
+	      "other lengths = unknown");
+
+	hid_parse_report_lens(same, sizeof(same), &l);
+	CHECK(l.n == 3 && !hid_report_lens_unique(&l), "same length twice is ambiguous");
+	CHECK(hid_report_id_by_len(&l, 2) == -1 && hid_report_id_by_len(&l, 1) == 3,
+	      "only the ambiguous length is unknown");
+
+	for (n = 0; n <= HID_MAX_INPUT_REPORTS; n++) {
+		many[4 + n * 4] = 0x85;
+		many[5 + n * 4] = (unsigned char)(n + 1);
+		many[6 + n * 4] = 0x81;
+		many[7 + n * 4] = 0x02;
+	}
+	hid_parse_report_lens(many, sizeof(many), &l);
+	CHECK(l.n == 0 && !hid_report_lens_unique(&l) && hid_report_id_by_len(&l, 1) == -1,
+	      "too many reports = unknown");
+
+	for (n = 0; n <= sizeof(ist_pro_desc); n++) {
+		unsigned char *cut = malloc(n ? n : 1);
+		memcpy(cut, ist_pro_desc, n);
+		hid_parse_report_lens(cut, n, &l);
+		free(cut);
+	}
+}
+
 /* The same pair of fields in the other order. */
 static void test_bitmap_then_array(void)
 {
@@ -226,6 +273,7 @@ static void test_bitmap_then_array(void)
 int main(void)
 {
 	test_ist_pro();
+	test_report_lens();
 	test_bitmap_then_array();
 	test_6kro();
 	test_consumer_6kro_build();

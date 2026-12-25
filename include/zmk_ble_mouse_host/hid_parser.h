@@ -85,6 +85,28 @@ typedef struct
 void hid_parse_keys(const unsigned char *desc, unsigned short len, KeyLayout *kb,
 		    ConsumerLayout *cc);
 
+/* Total length of each input report, to tell notifications apart by length: HOGP
+ * notifications carry no Report ID, and some devices (ELECOM IST PRO) do not answer
+ * a read of the Report Reference descriptors that would give it. */
+#define HID_MAX_INPUT_REPORTS 12
+
+typedef struct
+{
+	unsigned char n; /* 0 also when the descriptor has more than the maximum */
+	unsigned char id[HID_MAX_INPUT_REPORTS];
+	unsigned short len[HID_MAX_INPUT_REPORTS]; /* bytes, without the Report ID byte */
+} HidReportLens;
+
+void hid_parse_report_lens(const unsigned char *desc, unsigned short len, HidReportLens *out);
+
+/* 1 if no two input reports have the same length. */
+unsigned char hid_report_lens_unique(const HidReportLens *l);
+
+/* Report ID of the only input report a notification of `len` bytes can be, else -1.
+ * A notification is never cut below 20 bytes (ATT MTU 23), so without an exact match
+ * 20 bytes or more may be the start of the only longer report. */
+int hid_report_id_by_len(const HidReportLens *l, unsigned short len);
+
 /* Decode one input report using a parsed layout. The report buffer must be in
  * the descriptor's own framing, i.e. prefixed with the 1-byte Report ID when
  * layout->mouseReportId is non-zero.

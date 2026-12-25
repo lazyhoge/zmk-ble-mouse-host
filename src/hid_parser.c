@@ -261,6 +261,82 @@ void hid_parse_keys(const unsigned char *desc, unsigned short len, KeyLayout *kb
 	parse_descriptor(desc, len, 0, kb, cc);
 }
 
+void hid_parse_report_lens(const unsigned char *desc, unsigned short len, HidReportLens *out)
+{
+	unsigned long bits[HID_MAX_INPUT_REPORTS];
+	unsigned long reportSize = 0, reportCount = 0;
+	unsigned char reportId = 0;
+	unsigned short i = 0;
+	unsigned char k;
+
+	out->n = 0;
+	while (i < len) {
+		unsigned char id = desc[i] & 0xFC;
+		unsigned char size = desc[i] & 0x03;
+		unsigned long data = 0;
+		if (size == 3)
+			size = 4;
+		if ((unsigned short)(i + 1 + size) > len)
+			break; /* truncated / malformed descriptor */
+		for (k = 0; k < size; k++)
+			data |= ((unsigned long)desc[i + 1 + k]) << (k * 8);
+		i += size + 1;
+
+		if (id == ITEM_REPORT_SIZE)
+			reportSize = data;
+		else if (id == ITEM_REPORT_COUNT)
+			reportCount = data;
+		else if (id == ITEM_REPORT_ID)
+			reportId = (unsigned char)data;
+		if (id != ITEM_INPUT)
+			continue;
+
+		for (k = 0; k < out->n; k++)
+			if (out->id[k] == reportId)
+				break;
+		if (k == out->n) {
+			if (k == HID_MAX_INPUT_REPORTS) {
+				out->n = 0;
+				return;
+			}
+			out->id[k] = reportId;
+			bits[k] = 0;
+			out->n++;
+		}
+		bits[k] += reportSize * reportCount;
+	}
+	for (k = 0; k < out->n; k++)
+		out->len[k] = (unsigned short)((bits[k] + 7) / 8);
+}
+
+unsigned char hid_report_lens_unique(const HidReportLens *l)
+{
+	unsigned char i, j;
+	for (i = 0; i < l->n; i++)
+		for (j = i + 1; j < l->n; j++)
+			if (l->len[i] == l->len[j])
+				return 0;
+	return l->n > 0;
+}
+
+int hid_report_id_by_len(const HidReportLens *l, unsigned short len)
+{
+	int exact = -1, longer = -1;
+	unsigned char i, nExact = 0, nLonger = 0;
+	for (i = 0; i < l->n; i++) {
+		if (l->len[i] == len) {
+			exact = l->id[i];
+			nExact++;
+		} else if (len >= 20 && l->len[i] > len) {
+			longer = l->id[i];
+			nLonger++;
+		}
+	}
+	if (nExact)
+		return nExact == 1 ? exact : -1;
+	return nLonger == 1 ? longer : -1;
+}
+
 /* Read nbits (<=32) as unsigned, little-endian bit order matching HID. */
 static unsigned long read_bits_u(const unsigned char *buf, unsigned short bitoff,
 				 unsigned char nbits)
